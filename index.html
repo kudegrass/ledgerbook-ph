@@ -1469,15 +1469,19 @@
       // ============================================================
       // MODAL / BOTTOM SHEET HELPERS
       // ============================================================
-      function openModal(title, html, onMount) {
+      let activeModalCleanup = null;
+      function openModal(title, html, onMount, onClose = null) {
+        if (activeModalCleanup) { try { activeModalCleanup(); } catch {} activeModalCleanup = null; }
         document.getElementById('modal-title').textContent = title;
         document.getElementById('modal-body').innerHTML = html;
         document.getElementById('modal-root').classList.remove('hidden');
         document.body.style.overflow = 'hidden';
+        activeModalCleanup = onClose;
         if (onMount) onMount(document.getElementById('modal-body'));
       }
 
       function closeModal() {
+        if (activeModalCleanup) { try { activeModalCleanup(); } catch {} activeModalCleanup = null; }
         document.getElementById('modal-root').classList.add('hidden');
         document.getElementById('modal-body').innerHTML = '';
         document.body.style.overflow = '';
@@ -1908,9 +1912,9 @@
             </div>
 
             <div class="rounded-xl border border-soft-error bg-[var(--background)] p-3.5 space-y-2">
-              <div class="text-xs font-semibold uppercase tracking-wide text-[var(--error)]">Reset All Records</div>
-              <p class="text-xs text-[var(--muted-foreground)]">Clears all products and transactions and restores the 6 default business categories at ₱0.00.</p>
-              <button id="btn-reset-all" class="tap-target w-full rounded-lg px-3 py-2 text-xs font-medium bg-soft-error border border-soft-error">Reset System to Clean Slate</button>
+              <div class="text-xs font-semibold uppercase tracking-wide text-[var(--error)]">Restore to Default Settings</div>
+              <p class="text-xs text-[var(--muted-foreground)]">Erases ALL businesses, products, transactions, and settings on this app, restoring the 6 default business categories at ₱0.00. Requires a 10-second confirmation.</p>
+              <button id="btn-reset-all" class="tap-target w-full rounded-lg px-3 py-2 text-xs font-semibold bg-soft-error border border-soft-error">Restore to Default Settings</button>
             </div>
           </div>
         `;
@@ -1956,24 +1960,119 @@
             };
             reader.readAsText(file);
           });
-          let armed = false;
-          const resetBtn = body.querySelector('#btn-reset-all');
-          resetBtn.addEventListener('click', () => {
-            if (!armed) {
-              armed = true;
-              resetBtn.textContent = 'Tap again to confirm permanent reset';
-              return;
-            }
-            state = makeDefaultState();
-            ui.stockBizId = state.businesses[0].id;
-            ui.recordBizId = state.businesses[0].id;
-            ui.reportScope = 'ALL';
-            saveState();
-            closeModal();
-            showToast('System reset to clean slate.', 'success');
-            render();
+          body.querySelector('#btn-reset-all').addEventListener('click', () => {
+            openFactoryResetModal();
           });
         });
+      }
+
+      function openFactoryResetModal() {
+        const TOTAL_WAIT = 10;
+        let remaining = TOTAL_WAIT;
+        let timerId = null;
+
+        const html = `
+          <div class="space-y-4">
+            <div class="rounded-xl border border-soft-error bg-soft-error p-3.5 space-y-1.5 text-xs">
+              <div class="font-semibold text-sm">This will permanently erase all data</div>
+              <div>All records stored on this device will be wiped and the app will return to its default clean slate (6 initial business categories at ₱0.00, PHP currency).</div>
+            </div>
+
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-xs space-y-1.5">
+              <div class="font-semibold text-[var(--muted-foreground)] uppercase tracking-wide">What will be erased</div>
+              <div class="flex justify-between"><span>Businesses (custom &amp; edited)</span><span class="num font-semibold">${state.businesses.length}</span></div>
+              <div class="flex justify-between"><span>Products &amp; variants</span><span class="num font-semibold">${state.products.length}</span></div>
+              <div class="flex justify-between"><span>Recorded transactions &amp; expenses</span><span class="num font-semibold">${state.transactions.length}</span></div>
+              <div class="flex justify-between"><span>Settings &amp; currency preference</span><span class="font-semibold">Reset to ₱ PHP</span></div>
+            </div>
+
+            <button id="fr-backup-first" class="tap-target w-full rounded-lg px-3 py-2 text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">
+              Download JSON Backup First
+            </button>
+
+            <div class="space-y-2 pt-1">
+              <div class="w-full h-2 rounded-full bg-[var(--secondary)] overflow-hidden">
+                <div id="fr-progress" class="h-full rounded-full transition-all duration-1000 ease-linear" style="width:100%;background:var(--error);"></div>
+              </div>
+              <button id="fr-confirm" disabled class="tap-target w-full rounded-lg px-3 py-2.5 text-sm font-semibold border border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)] opacity-80 cursor-not-allowed">
+                Confirm &amp; Erase All (10s)
+              </button>
+              <button id="fr-cancel" class="tap-target w-full rounded-lg px-3 py-2 text-xs font-medium border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]">
+                Cancel — Keep My Data
+              </button>
+            </div>
+          </div>
+        `;
+
+        const stopTimer = () => {
+          if (timerId !== null) { clearInterval(timerId); timerId = null; }
+        };
+
+        openModal('Restore to Default Settings', html, (body) => {
+          const confirmBtn = body.querySelector('#fr-confirm');
+          const progressBar = body.querySelector('#fr-progress');
+
+          body.querySelector('#fr-backup-first').addEventListener('click', () => {
+            if (downloadFile(`ledgerbook_backup_${todayISO()}.json`, JSON.stringify(state, null, 2), 'application/json')) {
+              showToast('JSON backup downloaded.', 'success');
+            }
+          });
+
+          body.querySelector('#fr-cancel').addEventListener('click', () => {
+            stopTimer();
+            openSettingsModal();
+          });
+
+          timerId = setInterval(() => {
+            remaining -= 1;
+            const pct = Math.max(0, (remaining / TOTAL_WAIT) * 100);
+            if (progressBar) progressBar.style.width = `${pct}%`;
+
+            if (remaining > 0) {
+              confirmBtn.textContent = `Confirm & Erase All (${remaining}s)`;
+            } else {
+              stopTimer();
+              confirmBtn.disabled = false;
+              confirmBtn.textContent = 'Yes, Erase All Data Now';
+              confirmBtn.style.background = 'var(--error)';
+              confirmBtn.style.color = '#ffffff';
+              confirmBtn.style.borderColor = 'var(--error)';
+              confirmBtn.className = 'tap-target w-full rounded-lg px-3 py-2.5 text-sm font-semibold cursor-pointer shadow-sm';
+            }
+          }, 1000);
+
+          confirmBtn.addEventListener('click', () => {
+            if (remaining > 0) return;
+            stopTimer();
+            try { window.localStorage.removeItem(STORAGE_KEY); } catch {}
+            state = makeDefaultState();
+            ui.tab = 'home';
+            ui.selectedBizId = 'ALL';
+            ui.stockBizId = state.businesses[0].id;
+            ui.showArchivedBiz = false;
+            ui.ledgerMode = 'all';
+            ui.ledgerBizFilter = 'ALL';
+            ui.ledgerTypeFilter = 'ALL';
+            ui.ledgerSearch = '';
+            ui.reportScope = 'ALL';
+            ui.reportProductId = 'ALL';
+            ui.reportPeriodFrom = '';
+            ui.reportPeriodTo = '';
+            ui.recordMode = 'nl';
+            ui.recordTxType = 'PURCHASE';
+            ui.recordBizId = state.businesses[0].id;
+            ui.recordProductId = '';
+            ui.nlInput = '';
+            ui.nlDraft = null;
+            ui.formDraft = null;
+            ui.pendingDuplicateConfirm = false;
+            saveState();
+            closeModal();
+            showToast('Restored to default settings. All data erased.', 'success');
+            render();
+            window.scrollTo({ top: 0, behavior: 'instant' });
+          });
+        }, stopTimer);
       }
 
       // ============================================================

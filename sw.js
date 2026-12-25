@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ledgerbook-ph-v3';
+const CACHE_NAME = 'ledgerbook-ph-v4';
 const APP_SHELL = [
   './',
   './index.html',
